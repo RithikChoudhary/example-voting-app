@@ -63,3 +63,37 @@ The voting application only accepts one vote per client browser. It does not reg
 This isn't an example of a properly architected perfectly designed distributed app... it's just a simple
 example of the various types of pieces and languages you might see (queues, persistent data, etc), and how to
 deal with them in Docker at a basic level.
+
+
+## Vote image pull-request check
+
+The Vote image smoke test workflow builds the existing image from ./vote/Dockerfile with the ./vote build context, starts it with port 80 mapped to the runner, and retries GET / for up to 60 seconds until it receives HTTP 200. It prints container logs on startup failure or timeout and always removes the test container. It runs on pull requests with read-only repository contents permission; it does not publish an image or require secrets.
+
+To run the equivalent check locally from the repository root (Docker must be available):
+
+~~~bash
+set -euo pipefail
+cleanup() { docker rm --force vote-smoke >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
+docker build --tag vote-smoke:local --file ./vote/Dockerfile ./vote
+docker run --detach --name vote-smoke --publish 8080:80 vote-smoke:local
+for attempt in $(seq 1 30); do
+  status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 2 http://127.0.0.1:8080/ || true)
+  if [[ "$status" == "200" ]]; then
+    echo "Vote app returned HTTP 200 on attempt ${attempt}."
+    exit 0
+  fi
+  if [[ "$(docker inspect --format '{{.State.Running}}' vote-smoke 2>/dev/null || true)" != "true" ]]; then
+    docker logs vote-smoke || true
+    exit 1
+  fi
+  sleep 2
+done
+docker logs vote-smoke || true
+exit 1
+~~~
+
+The smoke test only verifies that the vote web app starts and serves its root page. It does not test vote submission, Redis connectivity, or the full multi-service application.
+
+The hosted pull-request run passed for tested commit f264db05a383d178b87a9fcbafb6ad484d2690e9 (the pull-request merge commit), from source commit 40112efc54b3eb2aca8d9ae070910f61ff091a6e. The ubuntu-24.04 runner reported Docker 28.0.4, curl 8.5.0, and GNU Bash 5.2.21.
