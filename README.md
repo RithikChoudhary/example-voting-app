@@ -72,10 +72,26 @@ The Vote image smoke test workflow builds the existing image from ./vote/Dockerf
 To run the equivalent check locally from the repository root (Docker must be available):
 
 ~~~bash
+set -euo pipefail
+cleanup() { docker rm --force vote-smoke >/dev/null 2>&1 || true; }
+trap cleanup EXIT
+
 docker build --tag vote-smoke:local --file ./vote/Dockerfile ./vote
 docker run --detach --name vote-smoke --publish 8080:80 vote-smoke:local
-curl --fail --retry 30 --retry-connrefused --retry-delay 2 --max-time 2 http://127.0.0.1:8080/
-docker rm --force vote-smoke
+for attempt in $(seq 1 30); do
+  status=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 2 http://127.0.0.1:8080/ || true)
+  if [[ "$status" == "200" ]]; then
+    echo "Vote app returned HTTP 200 on attempt ${attempt}."
+    exit 0
+  fi
+  if [[ "$(docker inspect --format '{{.State.Running}}' vote-smoke 2>/dev/null || true)" != "true" ]]; then
+    docker logs vote-smoke || true
+    exit 1
+  fi
+  sleep 2
+done
+docker logs vote-smoke || true
+exit 1
 ~~~
 
 The smoke test only verifies that the vote web app starts and serves its root page. It does not test vote submission, Redis connectivity, or the full multi-service application.
